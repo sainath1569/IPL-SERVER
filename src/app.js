@@ -12,6 +12,7 @@ import fileRoutes from './routes/files.js';
 import playerRoutes from './routes/players.js';
 import auctionRoutes from './routes/auctions.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
+import { KEEP_AWAKE_HEADER, touch } from './lib/activity.js';
 
 /** CORS origin setting shared by Express and Socket.IO. */
 export function corsOrigin() {
@@ -32,6 +33,7 @@ export function createApp() {
   app.use(compression());
   app.use(cors({ origin: corsOrigin(), credentials: true }));
   app.use(express.json({ limit: '1mb' }));
+  app.use((req, _res, next) => { if (!req.get(KEEP_AWAKE_HEADER)) touch(); next(); });
 
   app.get('/api/health', (_req, res) => {
     const m = process.memoryUsage();

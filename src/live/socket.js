@@ -5,6 +5,7 @@ import { verifyToken } from '../middleware/auth.js';
 import { act } from './engine.js';
 import { buildSnapshot } from './snapshot.js';
 import { emitPresence, presenceAdd, presenceRemove, roomOf, setIo } from './hub.js';
+import { touch } from '../lib/activity.js';
 
 const ORG_EVENTS = ['org:start', 'org:pause', 'org:resume', 'org:open', 'org:bidFor', 'org:undoBid', 'org:sell', 'org:unsold', 'org:undoResult', 'org:requeueUnsold', 'org:end', 'org:setPrice', 'org:sellTo', 'org:call', 'org:cancelCall', 'org:editSale', 'org:skip', 'org:adjustPurse', 'org:message'];
 const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ''));
@@ -42,6 +43,8 @@ export function attachSocket(httpServer, corsOrigin) {
   });
 
   io.on('connection', (socket) => {
+    touch();
+    socket.onAny(() => touch());
     const userId = socket.data.userId;
     const joined = new Map(); // auctionId -> teamId|null
     const bidTimes = [];
