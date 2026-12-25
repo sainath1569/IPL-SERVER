@@ -5,6 +5,7 @@ import { requireAuth } from '../middleware/auth.js';
 import { validate, parse } from '../middleware/validate.js';
 import { notFound } from '../lib/errors.js';
 import { playerOut } from '../lib/serialize.js';
+import { copyPhoto, copyPhotos } from '../lib/photos.js';
 
 const router = Router();
 router.use(requireAuth);
@@ -19,7 +20,7 @@ export const playerFields = z.object({
   capped: z.boolean().optional(),
   age: z.number().int().min(10).max(70).nullable().optional(),
   basePrice: z.number().int().min(0).max(100000).optional(),
-  imageUrl: z.union([z.url().max(1000), z.literal(''), z.null()]).optional().transform((v) => (v === '' ? null : v)),
+  imageUrl: z.union([z.url().max(1000), z.string().regex(/^\/api\/files\/[a-f0-9]{24}$/i), z.literal(''), z.null()]).optional().transform((v) => (v === '' ? null : v)),
   previousTeams: z.array(z.string().trim().max(60)).max(30).optional(),
 });
 export const playerInput = playerFields;
@@ -69,6 +70,7 @@ router.get('/countries', async (req, res) => {
 });
 
 router.post('/', validate(playerInput), async (req, res) => {
+  if (req.data.imageUrl) req.data.imageUrl = (await copyPhoto(req.data.imageUrl, req.userId)).imageUrl ?? req.data.imageUrl;
   const player = await Player.create({ ...withDefaults(req.data), owner: req.userId });
   res.status(201).json({ player: playerOut(player) });
 });
@@ -76,6 +78,7 @@ router.post('/', validate(playerInput), async (req, res) => {
 // Upsert for Excel round-trips (see CONTRACT.md).
 router.post('/bulk', validate(z.object({ players: z.array(z.any()).min(1).max(2000), copyLibrary: z.boolean().optional() })), async (req, res) => {
   const { players, copyLibrary } = req.data;
+  const photoFailed = await copyPhotos(players, req.userId);
   const mine = await Player.find({ owner: req.userId }).lean();
   const mineById = new Map(mine.map((p) => [String(p._id), p]));
   const key = (name, country) => `${name.trim().toLowerCase()}|${(country || 'India').trim().toLowerCase()}`;
@@ -125,11 +128,12 @@ router.post('/bulk', validate(z.object({ players: z.array(z.any()).min(1).max(20
     const created = await Player.insertMany(creates.map((c) => c.doc));
     created.forEach((p, i) => { ids[creates[i].index] = String(p._id); });
   }
-  res.status(201).json({ created: creates.length, updated: updates.length, skipped, ids });
+  res.status(201).json({ created: creates.length, updated: updates.length, skipped, ids, photoFailed });
 });
 
 router.patch('/:id', async (req, res) => {
   const data = parse(playerFields.partial(), req.body ?? {});
+  if (data.imageUrl) data.imageUrl = (await copyPhoto(data.imageUrl, req.userId)).imageUrl ?? data.imageUrl;
   const player = await Player.findOne({ _id: req.params.id, owner: req.userId });
   if (!player) throw notFound('Player not found (you can only edit your own players).');
   for (const [k, v] of Object.entries(data)) if (v !== undefined) player[k] = v;

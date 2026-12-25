@@ -8,6 +8,7 @@ const teamSchema = new mongoose.Schema({
   shortName: { type: String, trim: true, uppercase: true, maxlength: 4, default: '' },
   color: { type: String, default: '#f5b83d' },
   logoFileId: { type: ObjectId, default: null },
+  logoUrl: { type: String, default: null }, // built-in team logos shipped with the web app, e.g. /teams/CSK.png
   phone: { type: String, default: '', maxlength: 30 },
   ownerId: { type: ObjectId, ref: 'User', default: null, index: true },
   ownerEmail: { type: String, lowercase: true, trim: true, default: null, index: true },
@@ -16,6 +17,9 @@ const teamSchema = new mongoose.Schema({
   spent: { type: Number, default: 0 },
   count: { type: Number, default: 0 },
   overseasCount: { type: Number, default: 0 },
+  purseAdjust: { type: Number, default: 0 }, // organiser's bonus (+) or penalty (−) on top of the auction purse, lakhs
+  adjustments: { type: [new mongoose.Schema({ amount: Number, note: String, at: Date }, { _id: false })], default: [] },
+  done: { type: Boolean, default: false }, // the team said its squad is complete
 }, { timestamps: true });
 
 export const Team = mongoose.model('Team', teamSchema);

@@ -6,7 +6,7 @@ import { act } from './engine.js';
 import { buildSnapshot } from './snapshot.js';
 import { emitPresence, presenceAdd, presenceRemove, roomOf, setIo } from './hub.js';
 
-const ORG_EVENTS = ['org:start', 'org:pause', 'org:resume', 'org:open', 'org:bidFor', 'org:undoBid', 'org:sell', 'org:unsold', 'org:undoResult', 'org:requeueUnsold', 'org:end'];
+const ORG_EVENTS = ['org:start', 'org:pause', 'org:resume', 'org:open', 'org:bidFor', 'org:undoBid', 'org:sell', 'org:unsold', 'org:undoResult', 'org:requeueUnsold', 'org:end', 'org:setPrice', 'org:sellTo', 'org:call', 'org:cancelCall', 'org:editSale', 'org:skip', 'org:adjustPurse', 'org:message'];
 const isId = (v) => /^[a-f0-9]{24}$/i.test(String(v || ''));
 
 function errorOut(e) {
@@ -81,6 +81,11 @@ export function attachSocket(httpServer, corsOrigin) {
       bidTimes.push(now);
       if (!Number.isInteger(Number(amount))) throw new AppError(400, 'BAD_AMOUNT', 'Invalid amount.');
       return act(auctionId, 'bid', { userId }, { lotId, amount: Number(amount) });
+    }));
+
+    socket.on('team:done', handle(async ({ auctionId }) => {
+      if (!userId) throw new AppError(401, 'UNAUTHORIZED', 'Sign in first.');
+      return act(auctionId, 'team:done', { userId });
     }));
 
     for (const ev of ORG_EVENTS) {

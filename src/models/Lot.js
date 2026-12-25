@@ -11,6 +11,7 @@ const lotSchema = new mongoose.Schema({
   overseas: { type: Boolean, default: false },
   capped: { type: Boolean, default: false },
   imageUrl: { type: String, default: null },
+  age: { type: Number, default: null },
   set: { type: String, default: 'Main' },
   setIndex: { type: Number, default: 0 },
   order: { type: Number, default: 0 },

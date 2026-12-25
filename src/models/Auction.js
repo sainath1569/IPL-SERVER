@@ -13,6 +13,7 @@ const rulesSchema = new mongoose.Schema({
   increments: { type: [incrementSchema], default: () => DEFAULT_INCREMENTS.map((i) => ({ ...i })) },
   bidTimerSec: { type: Number, default: 20 },
   autoSell: { type: Boolean, default: false },
+  autoRequeue: { type: Boolean, default: false }, // online mode: unsold players come back by themselves after the main list
   enforceReserve: { type: Boolean, default: true },
 }, { _id: false });
 
@@ -31,6 +32,11 @@ const liveSchema = new mongoose.Schema({
     default: null,
   },
   minBase: { type: Number, default: 0 },
+  advanceAt: { type: Date, default: null }, // online mode: when the next player opens by itself
+  roundOver: { type: Boolean, default: false },
+  message: { type: String, default: null }, // short line the organiser puts on every screen ("Tea break")
+  // in-room mode: "Going once, going twice" — sells to teamId when endsAt passes
+  call: { type: new mongoose.Schema({ stage: Number, startedAt: Date, teamId: ObjectId }, { _id: false }), default: null }, // online mode: list done, unsold players waiting for the organiser
   seq: { type: Number, default: 0 },
 }, { _id: false });
 
@@ -48,6 +54,7 @@ const auctionSchema = new mongoose.Schema({
   prize: { type: Number, default: 0 },
   paymentQrFileId: { type: ObjectId, default: null },
   bannerFileId: { type: ObjectId, default: null },
+  mode: { type: String, enum: ['online', 'room'], default: 'online' }, // online: teams bid, runs itself; room: organiser takes the bids
   rules: { type: rulesSchema, default: () => ({}) },
   live: { type: liveSchema, default: () => ({}) },
 }, { timestamps: true });

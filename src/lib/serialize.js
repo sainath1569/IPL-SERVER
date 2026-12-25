@@ -19,7 +19,7 @@ export function rulesOut(r = {}) {
   return {
     purse: r.purse, squadMin: r.squadMin, squadMax: r.squadMax, overseasMax: r.overseasMax,
     increments: (r.increments || []).map((i) => ({ upto: i.upto ?? null, step: i.step })),
-    bidTimerSec: r.bidTimerSec, autoSell: !!r.autoSell, enforceReserve: !!r.enforceReserve,
+    bidTimerSec: r.bidTimerSec, autoSell: !!r.autoSell, autoRequeue: !!r.autoRequeue, enforceReserve: !!r.enforceReserve,
   };
 }
 
@@ -31,7 +31,7 @@ export function auctionOut(a, extra = {}) {
     organiser: { id: sid(a.organiser?._id ?? a.organiser), name: extra.organiserName ?? a.organiser?.name ?? '' },
     maxTeams: a.maxTeams, entryFee: config.paymentsEnabled ? a.entryFee || 0 : 0, prize: a.prize || 0,
     paymentQrFileId: config.paymentsEnabled ? sid(a.paymentQrFileId) : null, bannerFileId: sid(a.bannerFileId),
-    rules: rulesOut(a.rules),
+    mode: a.mode || 'online', rules: rulesOut(a.rules),
     counts: extra.counts || { teams: 0, pending: 0, lots: 0, sold: 0, unsold: 0 },
     ...(extra.myRole !== undefined ? { myRole: extra.myRole, myTeamId: extra.myTeamId ?? null } : {}),
     createdAt: iso(a.createdAt),
@@ -42,18 +42,20 @@ export function auctionOut(a, extra = {}) {
 export function teamOut(t, purse, showPrivate = false) {
   return {
     id: sid(t._id), auctionId: sid(t.auction), name: t.name, shortName: t.shortName || '', color: t.color,
-    logoFileId: sid(t.logoFileId), phone: t.phone || '', ownerId: sid(t.ownerId), ownerEmail: t.ownerEmail || null,
+    logoFileId: sid(t.logoFileId), logoUrl: t.logoUrl || null, done: !!t.done, phone: t.phone || '', ownerId: sid(t.ownerId), ownerEmail: t.ownerEmail || null,
     status: t.status, paymentProofFileId: showPrivate && config.paymentsEnabled ? sid(t.paymentProofFileId) : null,
     spent: t.spent || 0, count: t.count || 0, overseasCount: t.overseasCount || 0,
-    remaining: (purse ?? 0) - (t.spent || 0), createdAt: iso(t.createdAt),
+    purseAdjust: t.purseAdjust || 0,
+    adjustments: (t.adjustments || []).slice(-10).map((x) => ({ amount: x.amount, note: x.note || '', at: iso(x.at) })),
+    remaining: (purse ?? 0) + (t.purseAdjust || 0) - (t.spent || 0), createdAt: iso(t.createdAt),
   };
 }
 
 export function lotOut(l) {
   return {
     id: sid(l._id), auctionId: sid(l.auction), playerId: sid(l.playerId), name: l.name, country: l.country,
-    role: l.role, overseas: !!l.overseas, capped: !!l.capped, imageUrl: l.imageUrl || null,
-    set: l.set, order: l.order, basePrice: l.basePrice, status: l.status, round: l.round || 1,
+    role: l.role, overseas: !!l.overseas, capped: !!l.capped, imageUrl: l.imageUrl || null, age: l.age ?? null,
+    set: l.set, setIndex: l.setIndex || 0, order: l.order, basePrice: l.basePrice, status: l.status, round: l.round || 1,
     soldTo: sid(l.soldTo), soldPrice: l.soldPrice ?? null, closedAt: iso(l.closedAt),
   };
 }
@@ -68,7 +70,10 @@ export function liveOut(a) {
     auctionId: sid(a._id), status: a.status, lotId: sid(l.lotId),
     bid: l.bid && l.bid.amount != null ? { amount: l.bid.amount, teamId: sid(l.bid.teamId), at: iso(l.bid.at) } : null,
     nextBid: l.nextBid ?? null, endsAt: iso(l.endsAt), pausedRemainingMs: l.pausedRemainingMs ?? null,
-    expired: !!l.expired,
+    expired: !!l.expired, advanceAt: iso(l.advanceAt), roundOver: !!l.roundOver,
+    // the room sees who it's going to: "Going once… to CSK"
+    message: l.message || null,
+    call: l.call && l.call.stage ? { stage: l.call.stage, startedAt: iso(l.call.startedAt), teamId: l.call.teamId ? String(l.call.teamId) : null } : null,
     lastResult: l.lastResult && l.lastResult.lotId ? {
       lotId: sid(l.lastResult.lotId), outcome: l.lastResult.outcome, teamId: sid(l.lastResult.teamId),
       amount: l.lastResult.amount ?? null, at: iso(l.lastResult.at),

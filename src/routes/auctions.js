@@ -33,6 +33,7 @@ const rulesInput = z.object({
   increments: z.array(z.object({ upto: z.number().int().min(1).nullable(), step: z.number().int().min(1).max(100000) })).min(1).max(12),
   bidTimerSec: z.number().int().min(0).max(600),
   autoSell: z.boolean(),
+  autoRequeue: z.boolean(),
   enforceReserve: z.boolean(),
 }).partial();
 
@@ -47,6 +48,7 @@ const auctionFields = {
   prize: money.optional(),
   paymentQrFileId: fileId,
   bannerFileId: fileId,
+  mode: z.enum(['online', 'room']).optional(),
   rules: rulesInput.optional(),
 };
 const createSchema = z.object(auctionFields);
@@ -58,6 +60,7 @@ const teamFields = {
   color: z.string().regex(/^#[0-9a-f]{6}$/i, 'Colour must be like #f5b83d').optional(),
   phone: z.string().trim().max(30).optional(),
   logoFileId: fileId,
+  logoUrl: z.string().regex(/^\/teams\/[A-Za-z0-9_-]+\.png$/).nullable().optional(),
 };
 
 /* ---------------- helpers ---------------- */
@@ -184,6 +187,9 @@ router.patch('/:id', requireAuth, async (req, res) => {
     if (rules && Object.keys(rules).length && (RUNNING.includes(fresh.status) || fresh.status === 'completed')) {
       throw badRequest('Rules cannot change once the auction has started.', 'RULES_LOCKED');
     }
+    if (fields.mode && fields.mode !== (fresh.mode || 'online') && (RUNNING.includes(fresh.status) || fresh.status === 'completed')) {
+      throw badRequest('The auction mode cannot change once the auction has started.', 'RULES_LOCKED');
+    }
     if (fields.maxTeams !== undefined && fields.maxTeams < (await approvedCount(fresh._id))) {
       throw badRequest('Max teams cannot be lower than the number of approved teams.', 'VALIDATION');
     }
@@ -250,7 +256,7 @@ router.put('/:id/lots', requireAuth, validate(z.object({
       const set = l.set || 'Main';
       return {
         auction: fresh._id, playerId: p._id, name: p.name, country: p.country, role: p.role, overseas: p.overseas,
-        capped: p.capped, imageUrl: p.imageUrl, set, setIndex: setOrder.indexOf(set), order: l.order ?? i,
+        capped: p.capped, imageUrl: p.imageUrl, age: p.age ?? null, set, setIndex: setOrder.indexOf(set), order: l.order ?? i,
         basePrice: l.basePrice ?? p.basePrice ?? 20, status: 'pending', round: 1,
       };
     });
@@ -323,7 +329,7 @@ router.post('/:id/teams', requireAuth, validate(z.object({
     }
     return Team.create({
       auction: a._id, name: req.data.name, shortName: req.data.shortName || initialsOf(req.data.name),
-      color: req.data.color || (await pickColor(a._id)), phone: req.data.phone, logoFileId: req.data.logoFileId || null,
+      color: req.data.color || (await pickColor(a._id)), phone: req.data.phone, logoFileId: req.data.logoFileId || null, logoUrl: req.data.logoUrl || null,
       ownerId: req.userId, ownerEmail: user?.email || null, status: 'pending', paymentProofFileId: req.data.paymentProofFileId || null,
     });
   });
@@ -356,7 +362,7 @@ router.post('/:id/teams/direct', requireAuth, validate(z.object({
     }
     return Team.create({
       auction: a._id, name: req.data.name, shortName: req.data.shortName || initialsOf(req.data.name),
-      color: req.data.color || (await pickColor(a._id)), phone: req.data.phone || '', logoFileId: req.data.logoFileId || null,
+      color: req.data.color || (await pickColor(a._id)), phone: req.data.phone || '', logoFileId: req.data.logoFileId || null, logoUrl: req.data.logoUrl || null,
       ownerId, ownerEmail, status: 'approved',
     });
   });

@@ -61,7 +61,7 @@ export async function setupAuction(t, opts = {}) {
   const org = await t.user('Organiser');
   const nTeams = opts.teams ?? 2;
   const created = await t.api('POST', '/auctions', {
-    name: opts.name || 'Test Auction', scheduledAt: new Date(Date.now() + 3600e3).toISOString(), maxTeams: opts.maxTeams ?? 8,
+    name: opts.name || 'Test Auction', scheduledAt: new Date(Date.now() + 3600e3).toISOString(), maxTeams: opts.maxTeams ?? 8, ...(opts.mode ? { mode: opts.mode } : {}),
     rules: { bidTimerSec: 0, enforceReserve: false, ...opts.rules },
   }, org.token);
   if (created.status !== 201) throw new Error(JSON.stringify(created.data));

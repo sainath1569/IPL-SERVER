@@ -362,8 +362,8 @@ describe('live bidding', () => {
     await wait(1400);
     assert.ok(events.some((e) => e.type === 'unsold' && e.auto));
 
-    // without autoSell → expired flag, organiser hammers
-    const b = await setupAuction(t, { teams: 2, rules: { bidTimerSec: 1, autoSell: false } });
+    // in-room without autoSell → expired flag, organiser hammers; teams never bid themselves
+    const b = await setupAuction(t, { teams: 2, mode: 'room', rules: { bidTimerSec: 1, autoSell: false } });
     const sb = await t.connect(b.org.token);
     await t.emit(sb, 'room:join', { auctionId: b.auction.id });
     await t.emit(sb, 'org:start', { auctionId: b.auction.id });
@@ -373,7 +373,7 @@ describe('live bidding', () => {
     assert.equal(snap.data.live.expired, true);
     const tb = await t.connect(b.teams[0].token);
     const late = await t.emit(tb, 'bid', { auctionId: b.auction.id, lotId: snap.data.live.lotId, amount: snap.data.live.nextBid });
-    assert.equal(late.error.code, 'BIDDING_CLOSED');
+    assert.equal(late.error.code, 'ROOM_MODE');
     assert.ok((await t.emit(sb, 'org:unsold', { auctionId: b.auction.id })).ok);
   });
 
@@ -464,5 +464,146 @@ describe('restart', () => {
     const snap = await t.api('GET', `/auctions/${auction.id}/live`);
     assert.equal(snap.data.live.lotId, null);
     assert.equal(snap.data.live.lastResult.outcome, 'unsold');
+  });
+});
+
+describe('modes', () => {
+
+  test('online mode runs itself: opens players, sells on the timer, pauses for the unsold round, team can finish', async () => {
+    const { org, auction, teams } = await setupAuction(t, { teams: 2, rules: { bidTimerSec: 1, squadMin: 1 } });
+    const so = await t.connect(org.token);
+    const s1 = await t.connect(teams[0].token);
+    await t.emit(s1, 'room:join', { auctionId: auction.id });
+    const events = [];
+    s1.on('live:update', (u) => events.push(u.event));
+    await t.emit(so, 'org:start', { auctionId: auction.id });
+    await wait(1800); // first player opens by itself
+    let snap = await t.api('GET', `/auctions/${auction.id}/live`);
+    assert.ok(snap.data.live.lotId, 'a player opened automatically');
+    await t.emit(s1, 'bid', { auctionId: auction.id, lotId: snap.data.live.lotId, amount: snap.data.live.nextBid });
+    await wait(1400);
+    assert.ok(events.some((e) => e.type === 'sold' && e.auto));
+    // team 1 has 1 player and squadMin 1, so it may finish
+    assert.ok((await t.emit(s1, 'team:done', { auctionId: auction.id })).ok);
+    const again = await t.emit(s1, 'team:done', { auctionId: auction.id });
+    assert.equal(again.error.code, 'ALREADY_DONE');
+    // team 2 cannot finish with 0 players
+    const s2 = await t.connect(teams[1].token);
+    const early = await t.emit(s2, 'team:done', { auctionId: auction.id });
+    assert.equal(early.error.code, 'SQUAD_TOO_SMALL');
+    snap = await t.api('GET', `/auctions/${auction.id}/live`);
+    assert.ok(['live', 'paused'].includes(snap.data.live.status));
+  });
+
+  test('in-room: organiser sets the price and sells to a team; teams cannot bid', async () => {
+    const { org, auction, teams } = await setupAuction(t, { teams: 2, mode: 'room' });
+    const so = await t.connect(org.token);
+    await t.emit(so, 'room:join', { auctionId: auction.id });
+    await t.emit(so, 'org:start', { auctionId: auction.id });
+    const open = await t.emit(so, 'org:open', { auctionId: auction.id });
+    const base = open.live.nextBid;
+    const low = await t.emit(so, 'org:setPrice', { auctionId: auction.id, amount: base - 1 });
+    assert.equal(low.error.code, 'BELOW_BASE');
+    const up = await t.emit(so, 'org:setPrice', { auctionId: auction.id, amount: base + 30 });
+    assert.ok(up.ok);
+    assert.equal(up.live.bid.amount, base + 30);
+    assert.equal(up.live.bid.teamId, null);
+    const s1 = await t.connect(teams[0].token);
+    const tb = await t.emit(s1, 'bid', { auctionId: auction.id, lotId: open.live.lotId, amount: up.live.nextBid });
+    assert.equal(tb.error.code, 'ROOM_MODE');
+    const sold = await t.emit(so, 'org:sellTo', { auctionId: auction.id, teamId: teams[0].team.id });
+    assert.ok(sold.ok, JSON.stringify(sold));
+    assert.equal(sold.live.lastResult.outcome, 'sold');
+    assert.equal(sold.live.lastResult.amount, base + 30);
+    assert.equal(sold.live.lastResult.teamId, teams[0].team.id);
+  });
+
+  test('in-room: going once, going twice, sold by hand; a new price or another team starts over', async () => {
+    const { org, auction, teams } = await setupAuction(t, { teams: 2, mode: 'room' });
+    const so = await t.connect(org.token);
+    const id = auction.id;
+    const a = teams[0].team.id, b = teams[1].team.id;
+    await t.emit(so, 'room:join', { auctionId: id });
+    await t.emit(so, 'org:start', { auctionId: id });
+    const open = await t.emit(so, 'org:open', { auctionId: id });
+    const once = await t.emit(so, 'org:call', { auctionId: id, teamId: b });
+    assert.ok(once.ok, JSON.stringify(once));
+    assert.equal(once.live.call.stage, 1);
+    assert.equal(once.live.call.teamId, b, 'the room sees which team it is going to');
+    await new Promise((r) => setTimeout(r, 1500));
+    const still = await t.emit(so, 'room:join', { auctionId: id });
+    assert.equal(still.snapshot.live.call.stage, 1, 'no timer: the call waits for the auctioneer');
+    const twice = await t.emit(so, 'org:call', { auctionId: id, teamId: b });
+    assert.equal(twice.live.call.stage, 2);
+    const other = await t.emit(so, 'org:call', { auctionId: id, teamId: a });
+    assert.equal(other.live.call.stage, 1, 'another team starts over');
+    const bump = await t.emit(so, 'org:setPrice', { auctionId: id, amount: open.live.nextBid + 20 });
+    assert.equal(bump.live.call, null);
+    await t.emit(so, 'org:call', { auctionId: id, teamId: b });
+    await t.emit(so, 'org:call', { auctionId: id, teamId: b });
+    const sold = await t.emit(so, 'org:call', { auctionId: id, teamId: b });
+    assert.ok(sold.ok, JSON.stringify(sold));
+    assert.equal(sold.live.lastResult.outcome, 'sold');
+    assert.equal(sold.live.lastResult.teamId, b);
+    assert.equal(sold.live.lastResult.amount, open.live.nextBid + 20);
+    assert.equal(sold.live.call, null);
+  });
+
+  test('organiser fixes: edit a sale, skip a player, purse bonus/penalty, screen message', async () => {
+    const { org, auction, teams } = await setupAuction(t, { teams: 2, mode: 'room' });
+    const so = await t.connect(org.token);
+    const id = auction.id;
+    await t.emit(so, 'room:join', { auctionId: id });
+    await t.emit(so, 'org:start', { auctionId: id });
+    const first = await t.emit(so, 'org:open', { auctionId: id });
+    const second = await t.emit(so, 'org:skip', { auctionId: id });
+    assert.ok(second.ok, JSON.stringify(second));
+    assert.ok(second.live.lotId, 'the next player goes up straight away');
+    assert.notEqual(second.live.lotId, first.live.lotId, 'the skipped player went to the back');
+    const base = second.live.nextBid;
+    await t.emit(so, 'org:sellTo', { auctionId: id, teamId: teams[0].team.id });
+    const fix = await t.emit(so, 'org:editSale', { auctionId: id, lotId: second.live.lotId, teamId: teams[1].team.id, amount: base + 50 });
+    assert.ok(fix.ok, JSON.stringify(fix));
+    assert.equal(fix.live.lastResult.teamId, teams[1].team.id);
+    assert.equal(fix.live.lastResult.amount, base + 50);
+    const adj = await t.emit(so, 'org:adjustPurse', { auctionId: id, teamId: teams[0].team.id, amount: -100, note: 'Late' });
+    assert.ok(adj.ok, JSON.stringify(adj));
+    const snap = await t.emit(so, 'room:join', { auctionId: id });
+    const t0 = snap.snapshot.teams.find((x) => x.id === teams[0].team.id);
+    const t1 = snap.snapshot.teams.find((x) => x.id === teams[1].team.id);
+    assert.equal(t0.spent, 0);
+    assert.equal(t0.purseAdjust, -100);
+    assert.equal(t0.remaining, auction.rules.purse - 100);
+    assert.equal(t1.spent, base + 50);
+    const msg = await t.emit(so, 'org:message', { auctionId: id, text: 'Tea break, back in 10 minutes' });
+    assert.equal(msg.live.message, 'Tea break, back in 10 minutes');
+    const clear = await t.emit(so, 'org:message', { auctionId: id, text: '' });
+    assert.equal(clear.live.message, null);
+  });
+
+  test('in-room: change the player on the block; next player opens by itself after the result', async () => {
+    const { org, auction, lots, teams } = await setupAuction(t, { teams: 2, mode: 'room' });
+    const so = await t.connect(org.token);
+    const id = auction.id;
+    await t.emit(so, 'room:join', { auctionId: id });
+    await t.emit(so, 'org:start', { auctionId: id });
+    await new Promise((r) => setTimeout(r, 1800)); // first player opens by itself
+    let snap = await t.emit(so, 'room:join', { auctionId: id });
+    const firstId = snap.snapshot.live.lotId;
+    assert.ok(firstId, 'first player opened after start');
+    const other = lots.find((l) => l.id !== firstId);
+    const swap = await t.emit(so, 'org:open', { auctionId: id, lotId: other.id });
+    assert.ok(swap.ok, JSON.stringify(swap));
+    assert.equal(swap.live.lotId, other.id);
+    snap = await t.emit(so, 'room:join', { auctionId: id });
+    assert.equal(snap.snapshot.lots.find((l) => l.id === firstId).status, 'pending', 'swapped player is back in the queue');
+    await t.emit(so, 'org:sellTo', { auctionId: id, teamId: teams[0].team.id });
+    await new Promise((r) => setTimeout(r, 4400));
+    snap = await t.emit(so, 'room:join', { auctionId: id });
+    assert.ok(snap.snapshot.live.lotId, 'next player opened 4 s after the sale');
+    assert.notEqual(snap.snapshot.live.lotId, other.id);
+    const undo = await t.emit(so, 'org:undoResult', { auctionId: id });
+    assert.ok(undo.ok, JSON.stringify(undo));
+    assert.equal(undo.live.lotId, null);
   });
 });
