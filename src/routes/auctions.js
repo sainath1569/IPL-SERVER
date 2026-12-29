@@ -103,6 +103,9 @@ async function pickColor(auctionId) {
   return TEAM_COLORS.find((c) => !used.has(c)) || TEAM_COLORS[Math.floor(Math.random() * TEAM_COLORS.length)];
 }
 
+/** A ready-made team (added by the organiser) that nobody owns yet. */
+const isOpenTeam = (t) => t.status === 'approved' && !t.ownerId && !t.ownerEmail;
+
 async function approvedCount(auctionId) {
   return Team.countDocuments({ auction: auctionId, status: 'approved' });
 }
@@ -305,8 +308,25 @@ router.get('/:id/teams', optionalAuth, async (req, res) => {
   res.json({ items: teams.map((t) => teamVisibleOut(t, a, req.userId)) });
 });
 
+/** What a joiner can choose: ready-made teams nobody owns, names already in use, and how many new teams still fit. */
+router.get('/:id/join-options', optionalAuth, async (req, res) => {
+  const a = await getAuctionOr404(req.params.id, req.userId);
+  const teams = await Team.find({ auction: a._id, status: { $ne: 'rejected' } }).sort({ createdAt: 1 }).lean();
+  const claimed = new Set(teams.filter((t) => t.claimOf).map((t) => String(t.claimOf)));
+  const open = teams.filter((t) => isOpenTeam(t) && !claimed.has(String(t._id)));
+  const openIds = new Set(open.map((t) => String(t._id)));
+  res.json({
+    open: open.map((t) => ({ id: String(t._id), name: t.name, shortName: t.shortName || '', color: t.color, logoFileId: t.logoFileId ? String(t.logoFileId) : null, logoUrl: t.logoUrl || null })),
+    taken: [...new Set(teams.filter((t) => !openIds.has(String(t._id))).map((t) => t.name))],
+    takenColors: [...new Set(teams.map((t) => t.color.toLowerCase()))],
+    placesLeft: Math.max(0, a.maxTeams - teams.filter((t) => t.status === 'approved').length),
+  });
+});
+
 router.post('/:id/teams', requireAuth, validate(z.object({
   ...teamFields,
+  name: teamFields.name.optional(), // not needed when picking a ready-made team
+  teamId: objectId.optional(),
   phone: z.string().trim().min(5, 'Enter a phone number').max(30),
   paymentProofFileId: fileId,
 })), async (req, res) => {
@@ -316,8 +336,18 @@ router.post('/:id/teams', requireAuth, validate(z.object({
   const team = await runExclusive(a._id, async () => {
     const mine = await Team.findOne({ auction: a._id, ownerId: req.userId, status: { $ne: 'rejected' } }).lean();
     if (mine) throw conflict('You have already asked to join this auction.', 'ALREADY_REQUESTED');
-    if ((await approvedCount(a._id)) >= a.maxTeams) throw conflict('This auction is full.', 'AUCTION_FULL');
-    await assertNameFree(a._id, req.data.name);
+    let claim = null;
+    if (req.data.teamId) {
+      claim = await Team.findOne({ _id: req.data.teamId, auction: a._id }).lean();
+      if (!claim || !isOpenTeam(claim) || (await Team.exists({ auction: a._id, claimOf: claim._id, status: 'pending' }))) {
+        throw conflict('Someone else has just taken that team. Pick another one.', 'TEAM_TAKEN');
+      }
+      Object.assign(req.data, { name: claim.name, shortName: claim.shortName, color: claim.color, logoFileId: claim.logoFileId, logoUrl: claim.logoUrl });
+    } else {
+      if (!req.data.name) throw badRequest('Pick a team or enter a team name.', 'VALIDATION');
+      if ((await approvedCount(a._id)) >= a.maxTeams) throw conflict('This auction is full.', 'AUCTION_FULL');
+      await assertNameFree(a._id, req.data.name);
+    }
     const user = await User.findById(req.userId, { email: 1 }).lean();
     if (!config.paymentsEnabled) req.data.paymentProofFileId = null;
     if (req.data.paymentProofFileId) {
@@ -330,7 +360,7 @@ router.post('/:id/teams', requireAuth, validate(z.object({
     return Team.create({
       auction: a._id, name: req.data.name, shortName: req.data.shortName || initialsOf(req.data.name),
       color: req.data.color || (await pickColor(a._id)), phone: req.data.phone, logoFileId: req.data.logoFileId || null, logoUrl: req.data.logoUrl || null,
-      ownerId: req.userId, ownerEmail: user?.email || null, status: 'pending', paymentProofFileId: req.data.paymentProofFileId || null,
+      ownerId: req.userId, ownerEmail: user?.email || null, status: 'pending', claimOf: claim?._id || null, paymentProofFileId: req.data.paymentProofFileId || null,
     });
   });
   await notifyAuction(a);
@@ -382,7 +412,7 @@ router.post('/:id/teams/bulk', requireAuth, validate(z.object({ teams: z.array(z
     ownerEmail: z.union([z.email().transform((s) => s.trim().toLowerCase()), z.literal('').transform(() => undefined), z.null().transform(() => undefined)]).optional(),
   });
   const result = await runExclusive(a._id, async () => {
-    const teams = await Team.find({ auction: a._id });
+    const teams = await Team.find({ auction: a._id, claimOf: null });
     const byId = new Map(teams.map((t) => [String(t._id), t]));
     const byName = new Map(teams.filter((t) => t.status !== 'rejected').map((t) => [t.name.toLowerCase(), t]));
     let approved = teams.filter((t) => t.status === 'approved').length;
@@ -489,6 +519,17 @@ router.post('/:id/teams/:teamId/approve', requireAuth, async (req, res) => {
   const team = await runExclusive(a._id, async () => {
     const t = await findTeam(a, req.params.teamId);
     if (t.status === 'approved') return t;
+    if (t.claimOf) {
+      const ready = await Team.findOne({ _id: t.claimOf, auction: a._id });
+      if (ready && isOpenTeam(ready)) { // hand the ready-made team to this person; it already holds its place
+        Object.assign(ready, { ownerId: t.ownerId, ownerEmail: t.ownerEmail, phone: t.phone, paymentProofFileId: t.paymentProofFileId });
+        await ready.save();
+        await t.deleteOne();
+        return ready;
+      }
+      await assertNameFree(a._id, t.name, t._id); // that team was removed or given away meanwhile
+      t.claimOf = null;
+    }
     if ((await approvedCount(a._id)) >= a.maxTeams) throw conflict('This auction is full. Raise max teams first.', 'AUCTION_FULL');
     t.status = 'approved';
     await t.save();

@@ -13,6 +13,7 @@ const teamSchema = new mongoose.Schema({
   ownerId: { type: ObjectId, ref: 'User', default: null, index: true },
   ownerEmail: { type: String, lowercase: true, trim: true, default: null, index: true },
   status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'pending' },
+  claimOf: { type: ObjectId, default: null }, // a join request for a ready-made team nobody owns yet; that team stays until the request is approved
   paymentProofFileId: { type: ObjectId, default: null },
   spent: { type: Number, default: 0 },
   count: { type: Number, default: 0 },

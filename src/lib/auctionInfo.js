@@ -31,7 +31,8 @@ export async function countsFor(ids) {
 export async function roleIn(auction, userId) {
   if (!userId) return { myRole: 'viewer', myTeamId: null };
   if (String(auction.organiser?._id ?? auction.organiser) === String(userId)) return { myRole: 'organiser', myTeamId: null };
-  const team = await Team.findOne({ auction: auction._id, ownerId: userId }).sort({ createdAt: -1 }).lean();
+  const teams = await Team.find({ auction: auction._id, ownerId: userId }).sort({ createdAt: -1 }).lean();
+  const team = teams.find((t) => t.status === 'approved') || teams.find((t) => t.status === 'pending') || teams[0];
   if (!team) return { myRole: 'viewer', myTeamId: null };
   if (team.status === 'approved') return { myRole: 'team', myTeamId: String(team._id) };
   if (team.status === 'pending') return { myRole: 'pending', myTeamId: String(team._id) };

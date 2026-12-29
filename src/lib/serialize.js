@@ -43,6 +43,7 @@ export function teamOut(t, purse, showPrivate = false) {
   return {
     id: sid(t._id), auctionId: sid(t.auction), name: t.name, shortName: t.shortName || '', color: t.color,
     logoFileId: sid(t.logoFileId), logoUrl: t.logoUrl || null, done: !!t.done, phone: t.phone || '', ownerId: sid(t.ownerId), ownerEmail: t.ownerEmail || null,
+    claimOf: sid(t.claimOf), open: t.status === 'approved' && !t.ownerId && !t.ownerEmail, // open: ready-made team a joiner can pick
     status: t.status, paymentProofFileId: showPrivate && config.paymentsEnabled ? sid(t.paymentProofFileId) : null,
     spent: t.spent || 0, count: t.count || 0, overseasCount: t.overseasCount || 0,
     purseAdjust: t.purseAdjust || 0,

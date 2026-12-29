@@ -139,6 +139,41 @@ describe('auction setup', () => {
     assert.ok(discover.data.items.some((a) => a.id === auction.id));
   });
 
+  test('joining: pick a ready-made team, no double picks, approve hands it over, reject frees it, full', async () => {
+    const { org, auction } = await setupAuction(t, { teams: 0, maxTeams: 2 });
+    const url = `/auctions/${auction.id}`;
+    const lions = (await t.api('POST', `${url}/teams/direct`, { name: 'Lions' }, org.token)).data.team;
+    const [u1, u2, u3] = [await t.user('A'), await t.user('B'), await t.user('C')];
+    let o = (await t.api('GET', `${url}/join-options`)).data;
+    assert.deepEqual([o.open.map((x) => x.name), o.taken, o.placesLeft], [['Lions'], [], 1]);
+
+    const r1 = await t.api('POST', `${url}/teams`, { teamId: lions.id, phone: '99999' }, u1.token);
+    assert.equal(r1.status, 201);
+    assert.equal(r1.data.team.status, 'pending');
+    assert.equal((await t.api('POST', `${url}/teams`, { teamId: lions.id, phone: '99999' }, u2.token)).data.error.code, 'TEAM_TAKEN');
+    assert.equal((await t.api('POST', `${url}/teams`, { name: 'lions', phone: '99999' }, u2.token)).data.error.code, 'TEAM_NAME_TAKEN');
+    assert.equal((await t.api('POST', `${url}/teams`, { phone: '99999' }, u2.token)).status, 400);
+    o = (await t.api('GET', `${url}/join-options`)).data;
+    assert.deepEqual([o.open, o.taken, o.placesLeft], [[], ['Lions'], 1]);
+
+    await t.api('POST', `${url}/teams/${r1.data.team.id}/reject`, undefined, org.token);
+    assert.equal((await t.api('GET', `${url}/join-options`)).data.open.length, 1, 'rejecting frees the team');
+
+    const own = await t.api('POST', `${url}/teams`, { name: 'Tigers', phone: '99999' }, u2.token);
+    assert.equal((await t.api('POST', `${url}/teams/${own.data.team.id}/approve`, undefined, org.token)).status, 200);
+    assert.equal((await t.api('POST', `${url}/teams`, { name: 'Bears', phone: '99999' }, u3.token)).data.error.code, 'AUCTION_FULL');
+
+    // no new places left, but the ready-made team can still be picked and approved
+    const again = await t.api('POST', `${url}/teams`, { teamId: lions.id, phone: '99999' }, u1.token);
+    const ok = await t.api('POST', `${url}/teams/${again.data.team.id}/approve`, undefined, org.token);
+    assert.equal(ok.data.team.id, lions.id);
+    assert.equal(ok.data.team.ownerId, u1.user.id);
+    const view = (await t.api('GET', url, undefined, u1.token)).data.auction;
+    assert.deepEqual([view.myRole, view.myTeamId, view.counts.teams, view.counts.pending], ['team', lions.id, 2, 0]);
+    o = (await t.api('GET', `${url}/join-options`)).data;
+    assert.deepEqual([o.open, o.placesLeft], [[], 0]);
+  });
+
   test('payment proof file is private to owner and organiser', async () => {
     const { org, auction } = await setupAuction(t, { teams: 0 });
     const owner = await t.user('Payer');
